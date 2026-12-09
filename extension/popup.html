@@ -62,7 +62,11 @@
       min-height: 16px;
       color: #a6adc8;
       margin-top: 2px;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
+    #status[data-kind="error"] { color: #f38ba8; }
+    button.action-btn:disabled { opacity: 0.5; cursor: default; }
     .hidden { display: none; }
   </style>
 </head>
