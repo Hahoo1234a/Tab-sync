@@ -8,8 +8,10 @@ extension pushes and pulls the set of open tabs.
 - **Sync Up** — collects the current window's tabs (unwrapping suspended tabs
   from extensions like Tab Suspender Pro), deduplicates them, and POSTs the URL
   array to the server.
-- **Sync Down** — GETs the saved URL array, skips URLs already open in the
-  current window, and opens the rest in the background without closing anything.
+- **Sync Down** — GETs the saved URL array, checks which pages are *already
+  open on this machine* (sanitising Open Tab Suspender Pro tabs back into their
+  real URLs first, and ignoring fragments/trailing-slash differences), then
+  opens only the missing ones in the background — existing tabs are never closed.
 
 ## Server
 
