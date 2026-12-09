@@ -16,16 +16,21 @@ let ready = false;   // true once the saved server address has been loaded
 
 /* ---------- helpers ---------- */
 
-// Normalize a tab URL for comparison: strip fragment, drop trailing slash,
-// lowercase scheme+host. Keeps path/query intact so distinct pages stay distinct.
+// Normalise a URL for comparison/deduplication:
+// - lowercase scheme + host
+// - drop the fragment (#...) — it never changes what page loads
+// - drop a lone trailing slash on an empty path (example.com/ == example.com)
+// Query strings are kept intact so genuinely different pages stay different.
+// Trailing slashes on the last path segment are also ignored, since browsers
+// auto-append one after loading (e.g. reddit.com/r/linux -> .../linux/).
 function canonicalUrl(url) {
     try {
         const u = new URL(url);
         if (!/^https?:$/.test(u.protocol)) return url;
         u.hash = "";
         let clean = u.href;
-        // remove a single trailing slash when there is no meaningful path beyond "/"
-        if (u.pathname === "/" && clean.endsWith("/")) clean = clean.slice(0, -1);
+        // collapse "example.com/" and "example.com" to the same key
+        clean = clean.replace(/\/$/, "");
         return clean;
     } catch (e) {
         return url;
@@ -123,25 +128,46 @@ gearBtn.addEventListener("click", () => {
     showSetup(serverUrl);
 });
 
-/* ---------- suspended-tab unwrapping ----------
-   Handles Tab Suspender Pro and similar suspenders that replace the real URL
-   with chrome-extension://...?uri=<encoded>, optionally followed by #params.
+/* ---------- suspended-tab sanitising ----------
+   Handles Open Tab Suspender Pro (and similar suspenders) that replace the
+   real page with a chrome-extension:// tab page carrying the original URL in
+   a uri/url/u query parameter, optionally followed by #params.
+   Returns the cleaned http/https URL, or null for anything not syncable.
 -------------------------------------------------*/
 
 const SUSPENDER_PARAM_KEYS = ["uri", "url", "u"];
 
+function isHttpUrl(s) {
+    return typeof s === "string" && /^https?:\/\//i.test(s);
+}
+
+// Decode a candidate value up to twice (suspenders sometimes double-encode).
+function decodeCandidate(value) {
+    let c = String(value || "");
+    for (let i = 0; i < 2; i++) {
+        if (isHttpUrl(c)) return c;
+        try {
+            const decoded = decodeURIComponent(c);
+            if (decoded === c) break;
+            c = decoded;
+        } catch (e) {
+            break;
+        }
+    }
+    return isHttpUrl(c) ? c : null;
+}
+
 function extractRealUrl(rawUrl) {
     if (!rawUrl) return null;
-    if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+    if (isHttpUrl(rawUrl)) return rawUrl;
 
     if (rawUrl.startsWith("chrome-extension://")) {
         const candidates = [];
         try {
             const u = new URL(rawUrl);
-            // Tab Suspender Pro style: .../tab.html?uri=https%3A%2F%2F...#extra
-            const query = u.searchParams;
+            // Open Tab Suspender Pro style: .../tab.html?uri=https%3A%2F%2F...#extra
             for (const k of SUSPENDER_PARAM_KEYS) {
-                if (query.get(k)) candidates.push(query.get(k));
+                if (u.searchParams.get(k)) candidates.push(u.searchParams.get(k));
             }
             // Some suspenders stash the URL after the fragment instead
             if (u.hash) {
@@ -162,22 +188,25 @@ function extractRealUrl(rawUrl) {
             return null;
         }
 
-        for (let c of candidates) {
-            // Values may be double-encoded (%253A%252F%252F)
-            for (let i = 0; i < 2; i++) {
-                if (/^https?:\/\//i.test(c)) break;
-                try {
-                    const decoded = decodeURIComponent(c);
-                    if (decoded === c) break;
-                    c = decoded;
-                } catch (e) {
-                    break;
-                }
-            }
-            if (/^https?:\/\//i.test(c)) return c;
+        for (const c of candidates) {
+            const real = decodeCandidate(c);
+            if (real) return real;
         }
     }
     return null;
+}
+
+// Build the set of normalised, sanitised URLs currently open in a window.
+async function getOpenUrls(windowId) {
+    const tabs = await chrome.tabs.query(
+        windowId !== undefined ? { windowId } : { currentWindow: true }
+    );
+    const open = new Set();
+    for (const t of tabs) {
+        const real = extractRealUrl(t.url);
+        if (real) open.add(canonicalUrl(real));
+    }
+    return open;
 }
 
 /* ---------- network ---------- */
@@ -220,6 +249,8 @@ upBtn.addEventListener("click", async () => {
     setBusy(true);
     setStatus("Pushing...");
     try {
+        // Sanitise open tabs: unwrap Open Tab Suspender Pro pages, keep only
+        // http(s), deduplicate on the normalised form.
         const tabs = await chrome.tabs.query({ currentWindow: true });
         const seen = new Set();
         const urls = [];
@@ -268,10 +299,10 @@ downBtn.addEventListener("click", async () => {
     try {
         const targetUrls = await requestTabs("GET");
 
-        const currentTabs = await chrome.tabs.query({ currentWindow: true });
-        const existing = new Set(
-            currentTabs.map((t) => extractRealUrl(t.url)).filter(Boolean).map(canonicalUrl)
-        );
+        // Check what is already open on THIS machine: sanitise every tab in
+        // the current window (unwrapping Open Tab Suspender Pro pages) and
+        // normalise, so suspended copies count as "already open" too.
+        const existing = await getOpenUrls();
 
         const seen = new Set();
         const urlsToOpen = [];
@@ -285,9 +316,11 @@ downBtn.addEventListener("click", async () => {
         }
 
         if (urlsToOpen.length === 0) {
-            setStatus(targetUrls.length ? "Already up to date" : "Server has no saved tabs");
+            setStatus(targetUrls.length ? "Already up to date — all tabs open here" : "Server has no saved tabs");
             return;
         }
+
+        const skipped = targetUrls.length - urlsToOpen.length;
 
         setStatus(`Opening ${urlsToOpen.length} tab(s)...`);
         // Create in parallel but sequentially-batched to avoid hammering the browser
@@ -298,7 +331,10 @@ downBtn.addEventListener("click", async () => {
             );
         }
 
-        setStatus(`Opened ${urlsToOpen.length} tab(s) ↓`);
+        setStatus(
+            `Opened ${urlsToOpen.length} tab(s) ↓` +
+            (skipped > 0 ? ` · ${skipped} already open here` : "")
+        );
     } catch (err) {
         setStatus(describeError(err), "error");
     } finally {
