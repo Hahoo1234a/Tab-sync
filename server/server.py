@@ -23,6 +23,7 @@ DEFAULT_DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ta
 ENDPOINT = "/tabs"          # canonical endpoint; "/" kept for backwards compat
 MAX_BODY_BYTES = 1 * 1024 * 1024   # 1 MiB cap on POST body
 MAX_URLS = 5000                    # cap on number of URLs per sync
+MAX_TITLE_BYTES = 500              # cap on title length per entry
 
 _lock = threading.Lock()
 DATA_FILE = DEFAULT_DATA_FILE
@@ -48,8 +49,11 @@ def _atomic_write(path, data_bytes):
 
 
 def _read_tabs():
-    """Return the stored tabs as a list of strings. A missing file yields [].
-    Raises ValueError if the file exists but is unreadable/corrupt."""
+    """Return the stored tabs as a list of objects [{url, title}].
+    A missing file yields [].
+    Raises ValueError if the file exists but is unreadable/corrupt.
+    Backward compat: if stored entry is a plain string, treat its title as the URL itself.
+    """
     if not os.path.exists(DATA_FILE):
         return []
     with open(DATA_FILE, "rb") as f:
@@ -62,11 +66,28 @@ def _read_tabs():
         raise ValueError("data file is corrupt: %s" % exc)
     if not isinstance(parsed, list):
         raise ValueError("data file does not contain a JSON array")
-    return [u for u in parsed if isinstance(u, str)]
+    result = []
+    for item in parsed:
+        if isinstance(item, str):
+            # Backward compat: old format was plain URL string
+            result.append({"url": item, "title": item})
+        elif isinstance(item, dict) and isinstance(item.get("url", ""), str):
+            url = item["url"]
+            title = item.get("title", "")
+            if not isinstance(title, str):
+                title = url
+            result.append({"url": url, "title": title})
+        # silently skip malformed entries
+    return result
 
 
 def _validate_payload(data_bytes):
-    """Validate a POST body. Returns (ok, message, normalized_bytes)."""
+    """Validate a POST body. Returns (ok, message, normalized_bytes).
+    Accepts either:
+      - array of strings: ["http://..."]
+      - array of objects: [{"url": "http://...", "title": "Page Title"}]
+    Returns normalized array of objects with both fields.
+    """
     if len(data_bytes) > MAX_BODY_BYTES:
         return False, "payload too large (max %d bytes)" % MAX_BODY_BYTES, None
     if not data_bytes.strip():
@@ -76,17 +97,30 @@ def _validate_payload(data_bytes):
     except (ValueError, UnicodeDecodeError):
         return False, "body must be valid JSON", None
     if not isinstance(parsed, list):
-        return False, "body must be a JSON array of URL strings", None
+        return False, "body must be a JSON array", None
     if len(parsed) > MAX_URLS:
         return False, "too many URLs (max %d)" % MAX_URLS, None
     cleaned = []
     for item in parsed:
-        if not isinstance(item, str):
-            return False, "array items must be strings", None
-        url = item.strip()
-        if not url.lower().startswith(("http://", "https://")):
-            return False, "only http/https URLs are allowed", None
-        cleaned.append(url)
+        if isinstance(item, str):
+            # Backward compat: plain URL string
+            url = item.strip()
+            if not url.lower().startswith(("http://", "https://")):
+                return False, "only http/https URLs are allowed", None
+            cleaned.append({"url": url, "title": url})
+        elif isinstance(item, dict):
+            # New format: object with url and optional title
+            url = (item.get("url", "") or "").strip()
+            if not url.lower().startswith(("http://", "https://")):
+                return False, "only http/https URLs are allowed", None
+            title = (item.get("title", "") or "").strip()
+            if len(title) > MAX_TITLE_BYTES:
+                title = title[:MAX_TITLE_BYTES]
+            if not title:
+                title = url
+            cleaned.append({"url": url, "title": title})
+        else:
+            return False, "array items must be URL strings or objects with url/title", None
     return True, "ok", json.dumps(cleaned).encode("utf-8")
 
 
