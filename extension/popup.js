@@ -8,6 +8,7 @@ const currentHostEl = document.getElementById("current-host");
 const statusEl = document.getElementById("status");
 const upBtn = document.getElementById("up");
 const downBtn = document.getElementById("down");
+const viewTabsBtn = document.getElementById("view-tabs");
 const saveBtn = document.getElementById("save-cfg");
 const gearBtn = document.getElementById("gear");
 
@@ -55,6 +56,7 @@ function normalizeServerInput(raw) {
 function setBusy(busy) {
     upBtn.disabled = busy || !ready;
     downBtn.disabled = busy || !ready;
+    if (viewTabsBtn) viewTabsBtn.disabled = busy || !ready;
 }
 
 function setStatus(text, kind = "") {
@@ -120,6 +122,77 @@ saveBtn.addEventListener("click", () => {
 // Allow Enter key to save in the input
 serverInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") saveBtn.click();
+});
+
+/* ---------- Tab List (View Tabs) ---------- */
+
+// Open a single tab in background (same logic as syncDown per-tab)
+async function openSingleTab(url) {
+    try {
+        await chrome.tabs.create({ url, active: false });
+        setStatus("Opened tab");
+    } catch (err) {
+        setStatus(describeError(err), "error");
+    }
+}
+
+// Render the tab list from server data
+async function renderTabList() {
+    const listEl = document.getElementById("tab-list");
+    if (!listEl) return;
+    
+    listEl.innerHTML = "<div style='padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;'>Loading…</div>";
+    listEl.classList.remove("hidden");
+    
+    try {
+        const data = await requestTabs("GET");
+        
+        if (!data || data.length === 0) {
+            listEl.innerHTML = "<div style='padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;'>No tabs saved on server</div>";
+            return;
+        }
+        
+        const frag = document.createDocumentFragment();
+        for (const entry of data) {
+            // entry is either {url, title} or legacy string
+            const url = typeof entry === "string" ? entry : entry.url;
+            const title = typeof entry === "string" ? entry : (entry.title || url);
+            
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex; align-items:center; padding:6px 8px; border-bottom:1px solid #313244; gap:8px;";
+            
+            const titleSpan = document.createElement("span");
+            titleSpan.textContent = title.length > 50 ? title.slice(0, 47) + "…" : title;
+            titleSpan.title = title; // full title on hover
+            titleSpan.style.cssText = "flex:1; min-width:0; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#cdd6f4;";
+            
+            const openBtn = document.createElement("button");
+            openBtn.textContent = "Open";
+            openBtn.style.cssText = "flex-shrink:0; padding:2px 8px; font-size:11px; border:none; border-radius:4px; background:#89b4fa; color:#11111b; cursor:pointer;";
+            openBtn.addEventListener("click", () => openSingleTab(url));
+            
+            row.appendChild(titleSpan);
+            row.appendChild(openBtn);
+            frag.appendChild(row);
+        }
+        listEl.innerHTML = "";
+        listEl.appendChild(frag);
+    } catch (err) {
+        listEl.innerHTML = "<div style='padding: 8px; color: #f38ba8; font-size: 12px; text-align: center;'>" + describeError(err) + "</div>";
+    }
+}
+
+// Toggle tab list visibility
+viewTabsBtn.addEventListener("click", () => {
+    const listEl = document.getElementById("tab-list");
+    if (!listEl) return;
+    
+    if (listEl.classList.contains("hidden")) {
+        renderTabList();
+    } else {
+        listEl.classList.add("hidden");
+        listEl.innerHTML = "";
+    }
 });
 
 gearBtn.addEventListener("click", () => {
@@ -253,17 +326,17 @@ upBtn.addEventListener("click", async () => {
         // http(s), deduplicate on the normalised form.
         const tabs = await chrome.tabs.query({ currentWindow: true });
         const seen = new Set();
-        const urls = [];
+        const entries = [];  // array of {url, title}
         for (const t of tabs) {
             const real = extractRealUrl(t.url);
             if (!real) continue;
             const key = canonicalUrl(real);
             if (seen.has(key)) continue;
             seen.add(key);
-            urls.push(real);
+            entries.push({ url: real, title: t.title || real });
         }
 
-        if (urls.length === 0) {
+        if (entries.length === 0) {
             setStatus("No http(s) tabs to save", "error");
             return;
         }
@@ -271,7 +344,7 @@ upBtn.addEventListener("click", async () => {
         const res = await fetch(serverUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(urls),
+            body: JSON.stringify(entries),
         });
         if (!res.ok) {
             let detail = "";
@@ -282,7 +355,7 @@ upBtn.addEventListener("click", async () => {
             throw Object.assign(new Error(`HTTP ${res.status}${detail}`), { kind: "http" });
         }
 
-        setStatus(`Saved ${urls.length} tab(s) ↑`);
+        setStatus(`Saved ${entries.length} tab(s) ↑`);
     } catch (err) {
         setStatus(describeError(err), "error");
     } finally {
@@ -297,7 +370,7 @@ downBtn.addEventListener("click", async () => {
     setBusy(true);
     setStatus("Pulling...");
     try {
-        const targetUrls = await requestTabs("GET");
+        const targetEntries = await requestTabs("GET");
 
         // Check what is already open on THIS machine: sanitise every tab in
         // the current window (unwrapping Open Tab Suspender Pro pages) and
@@ -306,8 +379,10 @@ downBtn.addEventListener("click", async () => {
 
         const seen = new Set();
         const urlsToOpen = [];
-        for (const raw of targetUrls) {
-            const real = extractRealUrl(typeof raw === "string" ? raw : "");
+        for (const entry of targetEntries) {
+            // entry is either {url, title} or legacy string
+            const raw = typeof entry === "string" ? entry : entry.url;
+            const real = extractRealUrl(raw);
             if (!real) continue;
             const key = canonicalUrl(real);
             if (existing.has(key) || seen.has(key)) continue;
@@ -316,11 +391,11 @@ downBtn.addEventListener("click", async () => {
         }
 
         if (urlsToOpen.length === 0) {
-            setStatus(targetUrls.length ? "Already up to date — all tabs open here" : "Server has no saved tabs");
+            setStatus(targetEntries.length ? "Already up to date — all tabs open here" : "Server has no saved tabs");
             return;
         }
 
-        const skipped = targetUrls.length - urlsToOpen.length;
+        const skipped = targetEntries.length - urlsToOpen.length;
 
         setStatus(`Opening ${urlsToOpen.length} tab(s)...`);
         // Create in parallel but sequentially-batched to avoid hammering the browser

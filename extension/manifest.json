@@ -2,11 +2,11 @@
   "manifest_version": 3,
   "name": "LAN Tab Sync",
   "description": "Self-hosted LAN tab syncing between desktop browsers using a lightweight local server.",
-  "version": "1.4",
+  "version": "1.5",
   "permissions": ["tabs", "storage"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "action": {
     "default_title": "LAN Tab Sync",
     "default_popup": "popup.html"
-  }
+}
 }
