@@ -12,6 +12,7 @@ Usage:
 import argparse
 import json
 import os
+import ssl
 import sys
 import tempfile
 import threading
@@ -209,6 +210,10 @@ def main():
                         help="path to the tabs JSON file (default: tabs.json next to server.py)")
     parser.add_argument("--no-wake-lock", action="store_true",
                         help="skip termux-wake-lock even on Termux")
+    parser.add_argument("--ssl-cert", default=None,
+                        help="path to SSL certificate file (enables HTTPS on port+1)")
+    parser.add_argument("--ssl-key", default=None,
+                        help="path to SSL private key file (enables HTTPS on port+1)")
     args = parser.parse_args()
 
     DATA_FILE = os.path.expanduser(args.data)
@@ -229,11 +234,27 @@ def main():
     httpd = ThreadingHTTPServer((args.host, args.port), SyncHandler)
     print("LAN Tab Sync Server running on http://%s:%d%s (data: %s)"
           % (args.host, args.port, ENDPOINT, DATA_FILE))
+
+    https_server = None
+    if args.ssl_cert and args.ssl_key:
+        https_port = args.port + 1
+        https_server = ThreadingHTTPServer((args.host, https_port), SyncHandler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(args.ssl_cert, args.ssl_key)
+        https_server.socket = context.wrap_socket(https_server.socket, server_side=True)
+        https_thread = threading.Thread(target=https_server.serve_forever, daemon=True)
+        https_thread.start()
+        print("HTTPS server running on https://%s:%d%s"
+              % (args.host, https_port, ENDPOINT))
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down.")
+    finally:
         httpd.server_close()
+        if https_server:
+            https_server.server_close()
 
 
 if __name__ == "__main__":
