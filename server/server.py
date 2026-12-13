@@ -91,7 +91,7 @@ def _validate_payload(data_bytes):
 
 
 class SyncHandler(BaseHTTPRequestHandler):
-    server_version = "LanTabSync/1.3"
+    server_version = "LanTabSync/1.5"
 
     def _set_headers(self, status=200):
         self.send_response(status)

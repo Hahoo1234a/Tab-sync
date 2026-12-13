@@ -115,6 +115,8 @@ function clearPreview() {
 
 // Render (or re-render) the preview list. Entries are objects from
 // buildServerEntries(); those whose key is in `openSet` get an "open" badge.
+// Each row shows an "Open" button that opens just that tab in the background.
+// Returns the number of entries already open here.
 function renderPreview(entries, rawCount, openSet) {
     previewList.textContent = "";
     let openCount = 0;
@@ -130,24 +132,7 @@ function renderPreview(entries, rawCount, openSet) {
     } else {
         const frag = document.createDocumentFragment();
         for (const e of entries.slice(0, PREVIEW_RENDER_LIMIT)) {
-            const row = document.createElement("div");
-            row.className = "preview-item";
-
-            const link = document.createElement("a");
-            link.className = "preview-link" + (e.openHere ? " open-here" : "");
-            link.href = e.url;
-            link.title = e.url;
-            link.textContent = e.title || e.url;
-            link.target = "_blank";
-            if (e.openHere) openCount++;
-            row.appendChild(link);
-
-            const badge = document.createElement("span");
-            badge.className = "badge " + (e.openHere ? "open" : "missing");
-            badge.textContent = e.openHere ? "open" : "new";
-            row.appendChild(badge);
-
-            frag.appendChild(row);
+            frag.appendChild(makePreviewRow(e));
         }
         previewList.appendChild(frag);
         if (entries.length > PREVIEW_RENDER_LIMIT) {
@@ -158,9 +143,72 @@ function renderPreview(entries, rawCount, openSet) {
         }
     }
 
+    for (const e of entries) if (e.openHere) openCount++;
     openCountEl.textContent =
         `(${entries.length}${entries.length !== 1 ? "s" : ""}, ${openCount} open here)`;
     previewPanel.classList.remove("hidden");
+    return openCount;
+}
+
+// Build one preview row: title link + open/new badge + "Open" action button.
+function makePreviewRow(e) {
+    const row = document.createElement("div");
+    row.className = "preview-item";
+
+    const link = document.createElement("a");
+    link.className = "preview-link" + (e.openHere ? " open-here" : "");
+    link.href = e.url;
+    link.title = e.url;
+    link.textContent = e.title || e.url;
+    // Do NOT rely on target="_blank": Firefox popups block it as a simulated
+    // click. Opening goes through chrome.tabs.create in the button handler.
+    link.addEventListener("click", (ev) => ev.preventDefault());
+    row.appendChild(link);
+
+    const badge = document.createElement("span");
+    badge.className = "badge " + (e.openHere ? "open" : "missing");
+    badge.textContent = e.openHere ? "open" : "new";
+    row.appendChild(badge);
+
+    const openBtn = document.createElement("button");
+    openBtn.className = "open-btn";
+    openBtn.textContent = "Open";
+    openBtn.title = e.url;
+    openBtn.addEventListener("click", async () => {
+        openBtn.disabled = true;
+        try {
+            await chrome.tabs.create({ url: e.url, active: false });
+            e.openHere = true;
+            link.classList.add("open-here");
+            badge.className = "badge open";
+            badge.textContent = "open";
+            setStatus(`Opened: ${e.title || e.url}`);
+            refreshOpenCount();
+        } catch (err) {
+            setStatus("Could not open tab", "error");
+        } finally {
+            openBtn.disabled = false;
+        }
+    });
+    row.appendChild(openBtn);
+
+    return row;
+}
+
+// Re-count how many rendered preview rows are now open in this window and
+// update the "(N total, M open here)" header after single-tab opens.
+async function refreshOpenCount() {
+    if (previewPanel.classList.contains("hidden")) return;
+    const openSet = await getOpenUrls();
+    let openCount = 0;
+    for (const child of previewList.children) {
+        const link = child.querySelector && child.querySelector(".preview-link");
+        if (!link) continue;
+        if (openSet.has(canonicalUrl(link.href))) openCount++;
+    }
+    const totalText = openCountEl.textContent.match(/^\((\d+)/);
+    const total = totalText ? totalText[1] : "?";
+    openCountEl.textContent = `(${total}, ${openCount} open here)`;
 }
 
 /* ---------- views ---------- */
@@ -360,55 +408,13 @@ previewBtn.addEventListener("click", async () => {
         const entries = buildServerEntries(rawList);
 
         // Mark which of them are already open on THIS machine (suspended
-        // copies count as open too).
+        // copies count as open too). Rows get an "Open" button per tab.
         const openSet = await getOpenUrls();
-        let openCount = 0;
-        for (const e of entries) {
-            if (openSet.has(e.key)) { e.openHere = true; openCount++; }
-        }
+        const openCount = renderPreview(entries, rawList.length, openSet);
 
-        previewList.textContent = "";
-        if (entries.length === 0) {
-            const empty = document.createElement("div");
-            empty.className = "preview-item";
-            empty.textContent = rawList.length
-                ? "No syncable http(s) tabs on server"
-                : "Server has no saved tabs yet";
-            previewList.appendChild(empty);
-        } else {
-            const frag = document.createDocumentFragment();
-            for (const e of entries.slice(0, PREVIEW_RENDER_LIMIT)) {
-                const row = document.createElement("div");
-                row.className = "preview-item";
-
-                const link = document.createElement("a");
-                link.className = "preview-link" + (e.openHere ? " open-here" : "");
-                link.href = e.url;
-                link.title = e.url;
-                link.textContent = e.title || e.url;
-                link.target = "_blank";
-                row.appendChild(link);
-
-                const badge = document.createElement("span");
-                badge.className = "badge " + (e.openHere ? "open" : "missing");
-                badge.textContent = e.openHere ? "open" : "new";
-                row.appendChild(badge);
-
-                frag.appendChild(row);
-            }
-            previewList.appendChild(frag);
-            if (entries.length > PREVIEW_RENDER_LIMIT) {
-                const more = document.createElement("div");
-                more.className = "preview-item";
-                more.textContent = `… ${entries.length - PREVIEW_RENDER_LIMIT} more`;
-                previewList.appendChild(more);
-            }
-        }
-
-        openCountEl.textContent =
-            `(${entries.length}${entries.length !== 1 ? "s" : ""}, ${openCount} open here)`;
-        previewPanel.classList.remove("hidden");
-        setStatus(entries.length ? "Preview ↓ — click a tab to open it" : "Nothing to preview");
+        setStatus(entries.length
+            ? `Preview ↓ — ${entries.length - openCount} not open here · click "Open" per tab`
+            : "Nothing to preview");
     } catch (err) {
         clearPreview();
         setStatus(describeError(err), "error");
