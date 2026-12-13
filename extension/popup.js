@@ -79,30 +79,45 @@ function buildServerEntries(rawList) {
     const seen = new Set();
     const entries = [];
     for (const raw of rawList) {
-        if (typeof raw !== "string") continue;
-        // Optional title encoding: "https://example.com/page || Page Title"
-        let url = raw;
+        let url = null;
         let title = "";
-        const sep = raw.indexOf("||");
-        if (sep !== -1) {
-            const maybeUrl = raw.slice(0, sep).trim();
-            const candidate = extractRealUrl(maybeUrl);
-            if (candidate) {
-                url = candidate;
-                title = raw.slice(sep + 2).trim();
-            } else {
-                url = raw.trim();
+
+        // Support BOTH legacy strings AND new {url, title} objects
+        if (typeof raw === "string") {
+            url = raw;
+            const sep = raw.indexOf("||");
+            if (sep !== -1) {
+                const maybeUrl = raw.slice(0, sep).trim();
+                const candidate = extractRealUrl(maybeUrl);
+                if (candidate) {
+                    url = candidate;
+                    title = raw.slice(sep + 2).trim();
+                } else {
+                    url = raw.trim();
+                }
             }
+        } else if (raw && typeof raw === "object" && typeof raw.url === "string") {
+            url = raw.url;
+            if (typeof raw.title === "string") title = raw.title;
+        } else {
+            continue;
         }
+
         const real = extractRealUrl(url);
         if (!real) continue;
+
         const key = canonicalUrl(real);
         if (seen.has(key)) continue;
         seen.add(key);
+
         if (!title) {
-            try { title = new URL(real).hostname.replace(/^www\./, ""); }
-            catch (e) { title = real; }
+            try {
+                title = new URL(real).hostname.replace(/^www\./, "");
+            } catch (e) {
+                title = real;
+            }
         }
+
         entries.push({ url: real, key, title });
     }
     return entries;
@@ -554,7 +569,7 @@ downBtn.addEventListener("click", async () => {
 
         // Reuse the shared sanitiser/deduper so Sync Down and Preview always
         // agree on what the server list means.
-        const entries = buildServerEntries(targetUrls);
+        const entries = buildServerEntries(targetEntries);
 
         // Check what is already open on THIS machine: sanitise every tab in
         // the current window (unwrapping Open Tab Suspender Pro pages) and
