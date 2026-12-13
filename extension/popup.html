@@ -30,6 +30,17 @@
       margin: 0;
     }
     #gear:hover { color: #cdd6f4; }
+    #preview-close {
+      background: none;
+      border: none;
+      color: #a6adc8;
+      cursor: pointer;
+      font-size: 12px;
+      padding: 2px 4px;
+      width: auto;
+      margin: 0;
+    }
+    #preview-close:hover { color: #cdd6f4; }
     input {
       width: 100%;
       box-sizing: border-box;
@@ -68,6 +79,62 @@
     #status[data-kind="error"] { color: #f38ba8; }
     button.action-btn:disabled { opacity: 0.5; cursor: default; }
     .hidden { display: none; }
+    /* Server preview list */
+    #preview-list {
+      max-height: 240px;
+      overflow-y: auto;
+      margin-bottom: 8px;
+      border: 1px solid #45475a;
+      border-radius: 6px;
+      background: #181825;
+    }
+    #preview-list:empty { display: none; }
+    .preview-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      border-bottom: 1px solid #313244;
+    }
+    .preview-item:last-child { border-bottom: none; }
+    .preview-link {
+      flex: 1;
+      color: #89b4fa;
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .preview-link:hover { text-decoration: underline; }
+    .preview-link.open-here { color: #6c7086; }
+    .badge {
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 8px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .badge.open { background: #313244; color: #a6adc8; }
+    .badge.missing { background: #a6e3a1; color: #11111b; }
+    .open-btn {
+      width: auto;
+      margin: 0;
+      padding: 2px 7px;
+      border: none;
+      border-radius: 5px;
+      background: #89b4fa;
+      color: #11111b;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .open-btn:hover { opacity: 0.85; }
+    .open-btn:disabled { opacity: 0.5; cursor: default; }
+    #open-count { color: #a6adc8; font-weight: 400; }
   </style>
 </head>
 <body>
@@ -86,7 +153,16 @@
     </div>
     <button id="up" class="action-btn">↑ Sync Up (Save)</button>
     <button id="down" class="action-btn">↓ Sync Down (Open)</button>
-    <button id="view-tabs" class="action-btn">📋 View Tabs</button>
+    <button id="preview" class="action-btn">👁 Preview Server Tabs</button>
+
+    <!-- Preview of tabs currently stored on the server -->
+    <div id="preview-panel" class="hidden">
+      <div class="header">
+        <span>On server <span id="open-count"></span></span>
+        <button id="preview-close" title="Close preview">✕</button>
+      </div>
+      <div id="preview-list"></div>
+    </div>
   </div>
 
   <div id="status"></div>

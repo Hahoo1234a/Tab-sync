@@ -11,6 +11,11 @@ const downBtn = document.getElementById("down");
 const viewTabsBtn = document.getElementById("view-tabs");
 const saveBtn = document.getElementById("save-cfg");
 const gearBtn = document.getElementById("gear");
+const previewBtn = document.getElementById("preview");
+const previewPanel = document.getElementById("preview-panel");
+const previewList = document.getElementById("preview-list");
+const previewCloseBtn = document.getElementById("preview-close");
+const openCountEl = document.getElementById("open-count");
 
 let serverUrl = "";
 let ready = false;   // true once the saved server address has been loaded
@@ -56,12 +61,155 @@ function normalizeServerInput(raw) {
 function setBusy(busy) {
     upBtn.disabled = busy || !ready;
     downBtn.disabled = busy || !ready;
-    if (viewTabsBtn) viewTabsBtn.disabled = busy || !ready;
+    previewBtn.disabled = busy || !ready;
 }
 
 function setStatus(text, kind = "") {
     statusEl.textContent = text;
     statusEl.dataset.kind = kind;
+}
+
+/* ---------- preview helpers (shared by Preview & Sync Down) ---------- */
+
+// Turn the raw server array into a clean, de-duplicated list of entries:
+// [{ url, key, title }] — suspended-tab wrappers are unwrapped, non-http(s)
+// and duplicate entries dropped. `title` is the page title when the server
+// provided one ("url||Title" format); otherwise the hostname.
+function buildServerEntries(rawList) {
+    const seen = new Set();
+    const entries = [];
+    for (const raw of rawList) {
+        if (typeof raw !== "string") continue;
+        // Optional title encoding: "https://example.com/page || Page Title"
+        let url = raw;
+        let title = "";
+        const sep = raw.indexOf("||");
+        if (sep !== -1) {
+            const maybeUrl = raw.slice(0, sep).trim();
+            const candidate = extractRealUrl(maybeUrl);
+            if (candidate) {
+                url = candidate;
+                title = raw.slice(sep + 2).trim();
+            } else {
+                url = raw.trim();
+            }
+        }
+        const real = extractRealUrl(url);
+        if (!real) continue;
+        const key = canonicalUrl(real);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!title) {
+            try { title = new URL(real).hostname.replace(/^www\./, ""); }
+            catch (e) { title = real; }
+        }
+        entries.push({ url: real, key, title });
+    }
+    return entries;
+}
+
+function clearPreview() {
+    previewPanel.classList.add("hidden");
+    previewList.textContent = "";
+    openCountEl.textContent = "";
+}
+
+// Render (or re-render) the preview list. Entries are objects from
+// buildServerEntries(); those whose key is in `openSet` get an "open" badge.
+// Each row shows an "Open" button that opens just that tab in the background.
+// Returns the number of entries already open here.
+function renderPreview(entries, rawCount, openSet) {
+    previewList.textContent = "";
+    let openCount = 0;
+    for (const e of entries) e.openHere = openSet.has(e.key);
+
+    if (entries.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "preview-item";
+        empty.textContent = rawCount
+            ? "No syncable http(s) tabs on server"
+            : "Server has no saved tabs yet";
+        previewList.appendChild(empty);
+    } else {
+        const frag = document.createDocumentFragment();
+        for (const e of entries.slice(0, PREVIEW_RENDER_LIMIT)) {
+            frag.appendChild(makePreviewRow(e));
+        }
+        previewList.appendChild(frag);
+        if (entries.length > PREVIEW_RENDER_LIMIT) {
+            const more = document.createElement("div");
+            more.className = "preview-item";
+            more.textContent = `… ${entries.length - PREVIEW_RENDER_LIMIT} more`;
+            previewList.appendChild(more);
+        }
+    }
+
+    for (const e of entries) if (e.openHere) openCount++;
+    openCountEl.textContent =
+        `(${entries.length}${entries.length !== 1 ? "s" : ""}, ${openCount} open here)`;
+    previewPanel.classList.remove("hidden");
+    return openCount;
+}
+
+// Build one preview row: title link + open/new badge + "Open" action button.
+function makePreviewRow(e) {
+    const row = document.createElement("div");
+    row.className = "preview-item";
+
+    const link = document.createElement("a");
+    link.className = "preview-link" + (e.openHere ? " open-here" : "");
+    link.href = e.url;
+    link.title = e.url;
+    link.textContent = e.title || e.url;
+    // Do NOT rely on target="_blank": Firefox popups block it as a simulated
+    // click. Opening goes through chrome.tabs.create in the button handler.
+    link.addEventListener("click", (ev) => ev.preventDefault());
+    row.appendChild(link);
+
+    const badge = document.createElement("span");
+    badge.className = "badge " + (e.openHere ? "open" : "missing");
+    badge.textContent = e.openHere ? "open" : "new";
+    row.appendChild(badge);
+
+    const openBtn = document.createElement("button");
+    openBtn.className = "open-btn";
+    openBtn.textContent = "Open";
+    openBtn.title = e.url;
+    openBtn.addEventListener("click", async () => {
+        openBtn.disabled = true;
+        try {
+            await chrome.tabs.create({ url: e.url, active: false });
+            e.openHere = true;
+            link.classList.add("open-here");
+            badge.className = "badge open";
+            badge.textContent = "open";
+            setStatus(`Opened: ${e.title || e.url}`);
+            refreshOpenCount();
+        } catch (err) {
+            setStatus("Could not open tab", "error");
+        } finally {
+            openBtn.disabled = false;
+        }
+    });
+    row.appendChild(openBtn);
+
+    return row;
+}
+
+// Re-count how many rendered preview rows are now open in this window and
+// update the "(N total, M open here)" header after single-tab opens.
+async function refreshOpenCount() {
+    if (previewPanel.classList.contains("hidden")) return;
+    const openSet = await getOpenUrls();
+    let openCount = 0;
+    for (const child of previewList.children) {
+        const link = child.querySelector && child.querySelector(".preview-link");
+        if (!link) continue;
+        if (openSet.has(canonicalUrl(link.href))) openCount++;
+    }
+    const totalText = openCountEl.textContent.match(/^\((\d+)/);
+    const total = totalText ? totalText[1] : "?";
+    openCountEl.textContent = `(${total}, ${openCount} open here)`;
 }
 
 /* ---------- views ---------- */
@@ -81,6 +229,7 @@ function showMain(url) {
     currentHostEl.textContent = url.replace(/^https?:\/\//, "");
     setStatus("Ready");
     setBusy(false);
+    clearPreview();
 }
 
 /* ---------- config load / save ---------- */
@@ -198,6 +347,7 @@ viewTabsBtn.addEventListener("click", () => {
 gearBtn.addEventListener("click", () => {
     ready = false;
     setBusy(true);
+    clearPreview();
     showSetup(serverUrl);
 });
 
@@ -315,6 +465,36 @@ function describeError(err) {
     return "Error: server unreachable (is it running? same Wi-Fi?)";
 }
 
+/* ---------- Preview server tabs ---------- */
+
+const PREVIEW_RENDER_LIMIT = 200;   // keep the popup DOM light for huge lists
+
+previewCloseBtn.addEventListener("click", clearPreview);
+
+previewBtn.addEventListener("click", async () => {
+    if (!ready) return;
+    setBusy(true);
+    setStatus("Fetching server tabs...");
+    try {
+        const rawList = await requestTabs("GET");
+        const entries = buildServerEntries(rawList);
+
+        // Mark which of them are already open on THIS machine (suspended
+        // copies count as open too). Rows get an "Open" button per tab.
+        const openSet = await getOpenUrls();
+        const openCount = renderPreview(entries, rawList.length, openSet);
+
+        setStatus(entries.length
+            ? `Preview ↓ — ${entries.length - openCount} not open here · click "Open" per tab`
+            : "Nothing to preview");
+    } catch (err) {
+        clearPreview();
+        setStatus(describeError(err), "error");
+    } finally {
+        setBusy(false);
+    }
+});
+
 /* ---------- Sync Up ---------- */
 
 upBtn.addEventListener("click", async () => {
@@ -372,30 +552,28 @@ downBtn.addEventListener("click", async () => {
     try {
         const targetEntries = await requestTabs("GET");
 
+        // Reuse the shared sanitiser/deduper so Sync Down and Preview always
+        // agree on what the server list means.
+        const entries = buildServerEntries(targetUrls);
+
         // Check what is already open on THIS machine: sanitise every tab in
         // the current window (unwrapping Open Tab Suspender Pro pages) and
         // normalise, so suspended copies count as "already open" too.
         const existing = await getOpenUrls();
 
-        const seen = new Set();
         const urlsToOpen = [];
-        for (const entry of targetEntries) {
-            // entry is either {url, title} or legacy string
-            const raw = typeof entry === "string" ? entry : entry.url;
-            const real = extractRealUrl(raw);
-            if (!real) continue;
-            const key = canonicalUrl(real);
-            if (existing.has(key) || seen.has(key)) continue;
-            seen.add(key);
-            urlsToOpen.push(real);
+        for (const e of entries) {
+            if (existing.has(e.key)) continue;
+            urlsToOpen.push(e.url);
         }
 
         if (urlsToOpen.length === 0) {
-            setStatus(targetEntries.length ? "Already up to date — all tabs open here" : "Server has no saved tabs");
+            setStatus(entries.length ? "Already up to date — all tabs open here" : "Server has no saved tabs");
+            clearPreview();
             return;
         }
 
-        const skipped = targetEntries.length - urlsToOpen.length;
+        const skipped = entries.length - urlsToOpen.length;
 
         setStatus(`Opening ${urlsToOpen.length} tab(s)...`);
         // Create in parallel but sequentially-batched to avoid hammering the browser
@@ -404,6 +582,25 @@ downBtn.addEventListener("click", async () => {
             await Promise.all(
                 urlsToOpen.slice(i, i + BATCH).map((url) => chrome.tabs.create({ url, active: false }))
             );
+        }
+
+        // Refresh the preview (if visible) so freshly-opened tabs show "open".
+        if (!previewPanel.classList.contains("hidden")) {
+            const openSet = await getOpenUrls();
+            let openCount = 0;
+            for (const child of previewList.children) {
+                const link = child.querySelector && child.querySelector(".preview-link");
+                if (!link) continue;
+                const isOpen = openSet.has(canonicalUrl(link.href));
+                if (isOpen) openCount++;
+                link.classList.toggle("open-here", isOpen);
+                const badge = child.querySelector(".badge");
+                if (badge) {
+                    badge.className = "badge " + (isOpen ? "open" : "missing");
+                    badge.textContent = isOpen ? "open" : "new";
+                }
+            }
+            openCountEl.textContent = `(${entries.length}${entries.length !== 1 ? "s" : ""}, ${openCount} open here)`;
         }
 
         setStatus(
