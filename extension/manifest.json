@@ -14,5 +14,8 @@
       "id": "lan-tab-sync@example.local",
       "strict_min_version": "121.0"
     }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; connect-src 'self' http: https:"
   }
 }

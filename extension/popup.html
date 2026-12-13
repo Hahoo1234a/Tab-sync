@@ -66,6 +66,8 @@
     button.action-btn:hover { opacity: 0.9; }
     #up { background: #89b4fa; color: #11111b; }
     #down { background: #a6e3a1; color: #11111b; }
+    #view-tabs { background: #f5c2e7; color: #11111b; }
+    #preview { background: #cba6f7; color: #11111b; }
     #save-cfg { background: #cba6f7; color: #11111b; }
     #status {
       font-size: 12px;
@@ -153,6 +155,10 @@
     </div>
     <button id="up" class="action-btn">↑ Sync Up (Save)</button>
     <button id="down" class="action-btn">↓ Sync Down (Open)</button>
+
+    <!-- ADDED: This ID is required by popup.js line 11 -->
+    <button id="view-tabs" class="action-btn">👁 View Saved Tabs</button>
+
     <button id="preview" class="action-btn">👁 Preview Server Tabs</button>
 
     <!-- Preview of tabs currently stored on the server -->
