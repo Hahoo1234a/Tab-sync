@@ -4,6 +4,7 @@
 const setupView = document.getElementById("setup-view");
 const mainView = document.getElementById("main-view");
 const serverInput = document.getElementById("server-input");
+const tokenInput = document.getElementById("token-input");
 const currentHostEl = document.getElementById("current-host");
 const statusEl = document.getElementById("status");
 const upBtn = document.getElementById("up");
@@ -18,6 +19,7 @@ const previewCloseBtn = document.getElementById("preview-close");
 const openCountEl = document.getElementById("open-count");
 
 let serverUrl = "";
+let authToken = "";
 let ready = false;   // true once the saved server address has been loaded
 
 /* ---------- helpers ---------- */
@@ -233,6 +235,7 @@ function showSetup(prefill = "") {
     mainView.classList.add("hidden");
     setupView.classList.remove("hidden");
     serverInput.value = prefill;
+    tokenInput.value = authToken;
     setStatus("Enter your LAN server IP:port");
 }
 
@@ -253,12 +256,13 @@ function showMain(url) {
 setBusy(true);
 statusEl.textContent = "Loading...";
 
-chrome.storage.local.get(["serverUrl"], (res) => {
+chrome.storage.local.get(["serverUrl", "authToken"], (res) => {
     if (chrome.runtime.lastError) {
         setStatus("Storage unavailable", "error");
         return;
     }
     const saved = res && res.serverUrl ? normalizeServerInput(res.serverUrl) : null;
+    if (res && res.authToken) authToken = res.authToken;
     if (saved) {
         showMain(saved);
     } else {
@@ -274,11 +278,13 @@ saveBtn.addEventListener("click", () => {
         serverInput.focus();
         return;
     }
-    chrome.storage.local.set({ serverUrl: normalized }, () => {
+    const token = tokenInput.value.trim();
+    chrome.storage.local.set({ serverUrl: normalized, authToken: token }, () => {
         if (chrome.runtime.lastError) {
             setStatus("Could not save: storage error", "error");
             return;
         }
+        authToken = token;
         showMain(normalized);
     });
 });
@@ -449,10 +455,16 @@ async function getOpenUrls(windowId) {
 
 /* ---------- network ---------- */
 
+function buildHeaders() {
+    const h = { "Content-Type": "application/json" };
+    if (authToken) h["Authorization"] = "Bearer " + authToken;
+    return h;
+}
+
 async function requestTabs(method) {
     const res = await fetch(serverUrl, {
         method,
-        headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
+        headers: buildHeaders(),
     });
     if (!res.ok) {
         let detail = "";
@@ -538,7 +550,7 @@ upBtn.addEventListener("click", async () => {
 
         const res = await fetch(serverUrl, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: buildHeaders(),
             body: JSON.stringify(entries),
         });
         if (!res.ok) {

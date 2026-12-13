@@ -28,6 +28,7 @@ MAX_TITLE_BYTES = 500              # cap on title length per entry
 
 _lock = threading.Lock()
 DATA_FILE = DEFAULT_DATA_FILE
+AUTH_TOKEN = None
 
 
 def _atomic_write(path, data_bytes):
@@ -133,8 +134,25 @@ class SyncHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
+
+    def _check_auth(self):
+        """Check Authorization header for Bearer token.
+        Returns True if auth passes (or no token configured), False if auth fails.
+        On failure, sends 401 response."""
+        global AUTH_TOKEN
+        if AUTH_TOKEN is None or AUTH_TOKEN == "":
+            return True  # No auth configured, allow all
+        auth_header = self.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            self._reply(401, json.dumps({"error": "unauthorized"}).encode("utf-8"))
+            return False
+        token = auth_header[7:]  # strip "Bearer "
+        if token != AUTH_TOKEN:
+            self._reply(401, json.dumps({"error": "unauthorized"}).encode("utf-8"))
+            return False
+        return True
 
     def _reply(self, status, payload_bytes):
         self._set_headers(status)
@@ -154,6 +172,8 @@ class SyncHandler(BaseHTTPRequestHandler):
         if not self._is_known_path():
             self._reply(404, b'{"error": "not found"}')
             return
+        if not self._check_auth():
+            return
         try:
             with _lock:
                 tabs = _read_tabs()
@@ -166,6 +186,8 @@ class SyncHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._is_known_path():
             self._reply(404, b'{"error": "not found"}')
+            return
+        if not self._check_auth():
             return
 
         try:
@@ -201,7 +223,7 @@ class SyncHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    global DATA_FILE
+    global DATA_FILE, AUTH_TOKEN
 
     parser = argparse.ArgumentParser(description="LAN Tab Sync relay server")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -214,9 +236,12 @@ def main():
                         help="path to SSL certificate file (enables HTTPS on port+1)")
     parser.add_argument("--ssl-key", default=None,
                         help="path to SSL private key file (enables HTTPS on port+1)")
+    parser.add_argument("--auth-token", default=None,
+                        help="Bearer token required for GET/POST /tabs (optional)")
     args = parser.parse_args()
 
     DATA_FILE = os.path.expanduser(args.data)
+    AUTH_TOKEN = args.auth_token
 
     # Keep Termux awake when available, but never crash elsewhere.
     if not args.no_wake_lock and "com.termux" in os.environ.get("PREFIX", ""):
