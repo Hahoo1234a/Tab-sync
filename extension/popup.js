@@ -310,48 +310,63 @@ async function openSingleTab(url) {
 async function renderTabList() {
     const listEl = document.getElementById("tab-list");
     if (!listEl) return;
-    
-    listEl.innerHTML = "<div style='padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;'>Loading…</div>";
+
+    // Safe DOM injection for "Loading" state
+    listEl.textContent = "";
+    const loadingMsg = document.createElement("div");
+    loadingMsg.style.cssText = "padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;";
+    loadingMsg.textContent = "Loading…";
+    listEl.appendChild(loadingMsg);
+
     listEl.classList.remove("hidden");
-    
+
     try {
         const data = await requestTabs("GET");
-        
         if (!data || data.length === 0) {
-            listEl.innerHTML = "<div style='padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;'>No tabs saved on server</div>";
+            // Safe DOM injection for "Empty" state
+            listEl.textContent = "";
+            const emptyMsg = document.createElement("div");
+            emptyMsg.style.cssText = "padding: 8px; color: #a6adc8; font-size: 12px; text-align: center;";
+            emptyMsg.textContent = "No tabs saved on server";
+            listEl.appendChild(emptyMsg);
             return;
         }
-        
+
         const frag = document.createDocumentFragment();
         for (const entry of data) {
-            // entry is either {url, title} or legacy string
             const url = typeof entry === "string" ? entry : entry.url;
             const title = typeof entry === "string" ? entry : (entry.title || url);
-            
+
             const row = document.createElement("div");
             row.style.cssText = "display:flex; align-items:center; padding:6px 8px; border-bottom:1px solid #313244; gap:8px;";
-            
+
             const titleSpan = document.createElement("span");
             titleSpan.textContent = title.length > 50 ? title.slice(0, 47) + "…" : title;
-            titleSpan.title = title; // full title on hover
+            titleSpan.title = title;
             titleSpan.style.cssText = "flex:1; min-width:0; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#cdd6f4;";
-            
+
             const openBtn = document.createElement("button");
             openBtn.textContent = "Open";
             openBtn.style.cssText = "flex-shrink:0; padding:2px 8px; font-size:11px; border:none; border-radius:4px; background:#89b4fa; color:#11111b; cursor:pointer;";
             openBtn.addEventListener("click", () => openSingleTab(url));
-            
+
             row.appendChild(titleSpan);
             row.appendChild(openBtn);
             frag.appendChild(row);
         }
-        listEl.innerHTML = "";
+
+        listEl.textContent = "";
         listEl.appendChild(frag);
+
     } catch (err) {
-        listEl.innerHTML = "<div style='padding: 8px; color: #f38ba8; font-size: 12px; text-align: center;'>" + describeError(err) + "</div>";
+        // Safe DOM injection for "Error" state
+        listEl.textContent = "";
+        const errorMsg = document.createElement("div");
+        errorMsg.style.cssText = "padding: 8px; color: #f38ba8; font-size: 12px; text-align: center;";
+        errorMsg.textContent = describeError(err);
+        listEl.appendChild(errorMsg);
     }
 }
-
 // Toggle tab list visibility
 viewTabsBtn.addEventListener("click", () => {
     const listEl = document.getElementById("tab-list");
